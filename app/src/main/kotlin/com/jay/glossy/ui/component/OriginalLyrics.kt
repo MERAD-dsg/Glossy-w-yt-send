@@ -554,14 +554,10 @@ fun OriginalLyrics(
         val observer =
             LifecycleEventObserver { _, event ->
                 if (event == Lifecycle.Event.ON_STOP) {
-                    val visibleItemsInfo = lazyListState.layoutInfo.visibleItemsInfo
-                    val isCurrentLineVisible = visibleItemsInfo.any { it.index == currentLineIndex }
-                    if (isCurrentLineVisible) {
-                        initialScrollDone = false
-                    }
                     isAppMinimized = true
                 } else if (event == Lifecycle.Event.ON_START) {
                     isAppMinimized = false
+                    initialScrollDone = false
                 }
             }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -635,7 +631,12 @@ fun OriginalLyrics(
 
         isAnimating = true
         try {
-            val itemInfo = lazyListState.layoutInfo.visibleItemsInfo.firstOrNull { it.index == listTargetIndex }
+            var itemInfo = lazyListState.layoutInfo.visibleItemsInfo.firstOrNull { it.index == listTargetIndex }
+            if (itemInfo == null) {
+                lazyListState.scrollToItem(listTargetIndex)
+                androidx.compose.runtime.withFrameNanos { }
+                itemInfo = lazyListState.layoutInfo.visibleItemsInfo.firstOrNull { it.index == listTargetIndex }
+            }
             if (itemInfo != null) {
                 // Item is visible, animate directly to center without sudden jumps
                 val viewportHeight = lazyListState.layoutInfo.viewportEndOffset - lazyListState.layoutInfo.viewportStartOffset
@@ -649,9 +650,6 @@ fun OriginalLyrics(
                         animationSpec = tween(durationMillis = duration),
                     )
                 }
-            } else {
-                // Item is not visible, scroll to it first without animation, then it will be handled in next cycle
-                lazyListState.scrollToItem(listTargetIndex)
             }
         } finally {
             isAnimating = false
