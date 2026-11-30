@@ -20,7 +20,7 @@ jobs:
       - name: Build debug APK
         run: |
           ./gradlew --console=plain :app:assembleFossDebug > debug-build.log 2>&1 || {
-            tail -n 60 debug-build.log | while IFS= read -r line; do
+            grep -E '(^e: |^FAILURE:|^\* What went wrong:|^Execution failed|^> |^\* Try:|^BUILD FAILED|^\* Exception)' debug-build.log | tail -n 9 | while IFS= read -r line; do
               echo "::error::$line"
             done
             exit 1
