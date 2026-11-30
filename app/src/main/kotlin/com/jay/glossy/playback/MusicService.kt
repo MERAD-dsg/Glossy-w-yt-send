@@ -608,6 +608,13 @@ class MusicService :
         }
     )
 
+    // Accessed on the player thread; a new transition (including repeat) starts a new listen.
+    private var historyGeneration = 0L
+    private var historyPlayedMs = 0L
+    private var historyRegistered = false
+    private var historyRequestInFlight = false
+    private var historyLastAttemptMs = 0L
+
     // Flag to bypass cache when quality changes - forces fresh stream fetch
     private val bypassCacheForQualityChange = mutableSetOf<String>()
 
@@ -1514,6 +1521,41 @@ class MusicService :
                 }.onFailure { error ->
                     Timber.tag(TAG).w(error, "Failed to read player state, clearing data")
                     clearPersistedQueueFiles()
+                }
+            }
+        }
+
+        // Report while the item is still playing, rather than waiting for the
+        // analytics session to finish (which may only happen when the service dies).
+        scope.launch {
+            var lastTick = android.os.SystemClock.elapsedRealtime()
+            while (isActive) {
+                delay(1000)
+                val now = android.os.SystemClock.elapsedRealtime()
+                val elapsed = (now - lastTick).coerceIn(0L, 1000L)
+                lastTick = now
+                val id = player.currentMediaItem?.mediaId ?: continue
+                if (!player.isPlaying) continue
+                historyPlayedMs += elapsed
+                val threshold = (dataStore[HistoryDuration]?.times(1000f) ?: 30000f).coerceAtLeast(1000f)
+                if (historyPlayedMs < threshold || historyRegistered || historyRequestInFlight ||
+                    now - historyLastAttemptMs < 15000L || YouTube.cookie.isNullOrBlank() ||
+                    !id.matches(Regex("[A-Za-z0-9_-]{11}"))) continue
+                val generation = historyGeneration
+                historyRequestInFlight = true
+                historyLastAttemptMs = now
+                scope.launch {
+                    val result = kotlinx.coroutines.withContext(Dispatchers.IO) {
+                        val url = YTPlayerUtils.playerResponseForMetadata(id, null).getOrNull()
+                            ?.playbackTracking?.videostatsPlaybackUrl?.baseUrl
+                        if (url == null) Result.failure(IllegalStateException("No YouTube playback tracking URL"))
+                        else YouTube.registerPlayback(null, url).map { Unit }
+                    }
+                    if (generation == historyGeneration) {
+                        historyRequestInFlight = false
+                        historyRegistered = result.isSuccess
+                    }
+                    result.onFailure { Timber.tag(TAG).w(it, "YouTube history registration failed for %s", id) }
                 }
             }
         }
@@ -2759,6 +2801,11 @@ class MusicService :
         mediaItem: MediaItem?,
         reason: Int,
     ) {
+        historyGeneration++
+        historyPlayedMs = 0L
+        historyRegistered = false
+        historyRequestInFlight = false
+        historyLastAttemptMs = 0L
         // The track that was playing before this transition only gets marked as
         // "fully cached" if it advanced AUTOmatically (i.e. it actually finished),
         // never on a manual skip/seek. lastTransitionedMediaId must be read BEFORE
@@ -4287,27 +4334,7 @@ class MusicService :
             }
         }
 
-        if (playbackStats.totalPlayTimeMs >= historyDurationMs) {
-            scope.launch(Dispatchers.IO) {
-                val playbackUrl =
-                    playbackUrlCache[cacheKey(mediaItem.mediaId)]
-                        ?: YTPlayerUtils
-                            .playerResponseForMetadata(mediaItem.mediaId, null)
-                            .getOrNull()
-                            ?.playbackTracking
-                            ?.videostatsPlaybackUrl
-                            ?.baseUrl
-                if (playbackUrl == null) {
-                    Timber.tag(TAG).w("No playback tracking URL available for $mediaItem.mediaId, skipping YouTube history registration")
-                    return@launch
-                }
-                YouTube
-                    .registerPlayback(null, playbackUrl)
-                    .onFailure {
-                        reportException(it)
-                    }
-            }
-        }
+
     }
 
     private fun saveQueueToDisk() {

@@ -8,6 +8,10 @@ import io.ktor.client.HttpClient
 import io.ktor.client.call.body
 import io.ktor.client.engine.cio.CIO
 import io.ktor.client.plugins.contentnegotiation.ContentNegotiation
+import io.ktor.client.plugins.HttpTimeout
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.delay
+import java.io.IOException
 import io.ktor.client.plugins.defaultRequest
 import io.ktor.client.request.get
 import io.ktor.client.request.parameter
@@ -29,10 +33,15 @@ object Unison {
                     },
                 )
             }
+            install(HttpTimeout) {
+                requestTimeoutMillis = 15000
+                connectTimeoutMillis = 8000
+                socketTimeoutMillis = 15000
+            }
             defaultRequest {
                 url("https://unison.boidu.dev")
             }
-            expectSuccess = false
+            expectSuccess = true
         }
     }
 
@@ -67,13 +76,26 @@ object Unison {
         return cleaned.trim()
     }
 
+    private suspend fun <T> requestOrNull(block: suspend () -> T): T? {
+        repeat(2) { attempt ->
+            try {
+                return block()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                if (attempt == 0 && e is IOException) delay(300) else return null
+            }
+        }
+        return null
+    }
+
     private suspend fun fetchBest(
         videoId: String? = null,
         song: String? = null,
         artist: String? = null,
         album: String? = null,
         duration: Int? = null,
-    ): LyricsData? = runCatching {
+    ): LyricsData? = requestOrNull {
         client.get("/lyrics") {
             if (videoId != null) parameter("v", videoId)
             if (song != null) parameter("song", song)
@@ -81,21 +103,21 @@ object Unison {
             if (album != null) parameter("album", album)
             if (duration != null && duration > 0) parameter("duration", duration)
         }.body<LyricsResponse>().takeIf { it.success }?.data
-    }.getOrNull()
+    }
 
     private suspend fun search(
         song: String? = null,
         artist: String? = null,
         album: String? = null,
         duration: Int? = null,
-    ): List<LyricsData> = runCatching {
+    ): List<LyricsData> = requestOrNull {
         client.get("/lyrics/search") {
             if (song != null) parameter("song", song)
             if (artist != null) parameter("artist", artist)
             if (album != null) parameter("album", album)
             if (duration != null && duration > 0) parameter("duration", duration)
         }.body<SearchResponse>().takeIf { it.success }?.data ?: emptyList()
-    }.getOrDefault(emptyList())
+    } ?: emptyList()
 
     private fun convertLyrics(raw: String, format: String?): String {
         val isTtml = format?.lowercase() == "ttml" || raw.trimStart().startsWith("<tt", ignoreCase = true)
@@ -128,6 +150,10 @@ object Unison {
         val cleanedArtist = cleanArtist(artist)
         val effectiveDuration = duration.takeIf { it > 0 }
 
+        val direct = videoId?.takeIf { it.isNotBlank() }?.let { fetchBest(videoId = it) }
+        if (!direct?.lyrics.isNullOrBlank()) {
+            return@runCatching convertLyrics(direct!!.lyrics!!, direct.format)
+        }
         fetchBest(
             videoId = videoId,
             song = cleanedTitle,
@@ -149,7 +175,7 @@ object Unison {
         val best = pickBest(results, cleanedTitle, cleanedArtist, duration)
         val bestLyrics = best?.lyrics ?: throw IllegalStateException("Lyrics unavailable")
         convertLyrics(bestLyrics, best.format)
-    }
+    }.onFailure { if (it is CancellationException) throw it }
 
     suspend fun getAllLyrics(
         title: String,
@@ -163,14 +189,16 @@ object Unison {
         val cleanedArtist = cleanArtist(artist)
         val effectiveDuration = duration.takeIf { it > 0 }
 
+        val direct = videoId?.takeIf { it.isNotBlank() }?.let { fetchBest(videoId = it) }
         val results = search(
             song = cleanedTitle,
             artist = cleanedArtist,
             album = album,
             duration = effectiveDuration,
-        ).filter { it.lyrics != null }
+        ).filter { !it.lyrics.isNullOrBlank() }
 
-        val sorted = sortResults(results, cleanedTitle, cleanedArtist, duration)
+        val sorted = (listOfNotNull(direct) + sortResults(results, cleanedTitle, cleanedArtist, duration))
+            .distinctBy { it.lyrics }
         var count = 0
         for (item in sorted) {
             currentCoroutineContext().ensureActive()

@@ -218,7 +218,7 @@ fun OriginalLyrics(
     val romanizeAsMain by rememberPreference(LyricsRomanizeAsMainKey, false)
     val romanizeCyrillicByLine by rememberPreference(LyricsRomanizeCyrillicByLineKey, false)
     val lyricsGlowEffect by rememberPreference(LyricsGlowEffectKey, false)
-    val lyricsAnimationStyle by rememberEnumPreference(LyricsAnimationStyleKey, LyricsAnimationStyle.APPLE)
+    val lyricsAnimationStyle by rememberEnumPreference(LyricsAnimationStyleKey, LyricsAnimationStyle.FADE)
     val lyricsTextSize by rememberPreference(LyricsTextSizeKey, LyricsTextSizeDefault)
     val lyricsLineSpacing by rememberPreference(LyricsLineSpacingKey, 1.3f)
 
@@ -639,9 +639,8 @@ fun OriginalLyrics(
             if (itemInfo != null) {
                 // Item is visible, animate directly to center without sudden jumps
                 val viewportHeight = lazyListState.layoutInfo.viewportEndOffset - lazyListState.layoutInfo.viewportStartOffset
-                // Keep the active lyric slightly below the geometric center so it
-                // doesn't appear too high on screen above the player controls.
-                val center = lazyListState.layoutInfo.viewportStartOffset + (viewportHeight * 58 / 100)
+                // Center the active line in the available lyrics viewport.
+                val center = lazyListState.layoutInfo.viewportStartOffset + (viewportHeight / 2)
                 val itemCenter = itemInfo.offset + itemInfo.size / 2
                 val offset = itemCenter - center
                 if (kotlin.math.abs(offset) > 10) {
@@ -839,7 +838,7 @@ fun OriginalLyrics(
                 contentPadding =
                     WindowInsets.systemBars
                         .only(WindowInsetsSides.Top)
-                        .add(WindowInsets(top = maxHeight / 3, bottom = maxHeight / 2))
+                        .add(WindowInsets(top = maxHeight / 2, bottom = maxHeight / 2))
                         .asPaddingValues(),
                 modifier =
                     Modifier
@@ -854,9 +853,9 @@ fun OriginalLyrics(
                                     ): Offset {
                                         if (source == NestedScrollSource.UserInput) {
                                             isAutoScrollEnabled = false
-                                        }
-                                        if (!isSelectionModeActive) { // Only update preview time if not selecting
-                                            lastPreviewTime = System.currentTimeMillis()
+                                            if (!isSelectionModeActive) {
+                                                lastPreviewTime = System.currentTimeMillis()
+                                            }
                                         }
                                         return super.onPostScroll(consumed, available, source)
                                     }
@@ -1250,13 +1249,7 @@ fun OriginalLyrics(
                                                     else -> 0.4f
                                                 }
                                             val wordColor = expressiveAccent.copy(alpha = wordAlpha)
-                                            val wordWeight =
-                                                when {
-                                                    !isActiveLine -> FontWeight.Bold
-                                                    hasWordPassed -> FontWeight.Bold
-                                                    isWordActive -> FontWeight.ExtraBold
-                                                    else -> FontWeight.Medium
-                                                }
+                                            val wordWeight = FontWeight.Bold
                                             // Enhanced shadow for active words
                                             val wordShadow =
                                                 when {
