@@ -17,7 +17,14 @@ jobs:
           distribution: temurin
           java-version: '21'
       - uses: gradle/actions/setup-gradle@v4
+      - name: Generate debug signing key
+        run: |
+          keytool -genkeypair -keystore app/ci-debug.keystore -storepass android \
+            -alias androiddebugkey -keypass android -keyalg RSA -keysize 2048 \
+            -validity 10000 -dname "CN=Glossy Debug,O=Glossy,C=US"
       - name: Build debug APK
+        env:
+          GLOSSY_DEBUG_KEYSTORE_PATH: ci-debug.keystore
         run: |
           ./gradlew --console=plain :app:assembleFossDebug > debug-build.log 2>&1 || {
             grep -E '(^e: |^FAILURE:|^\* What went wrong:|^Execution failed|^> |^\* Try:|^BUILD FAILED|^\* Exception)' debug-build.log | tail -n 9 | while IFS= read -r line; do
